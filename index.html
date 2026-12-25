@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KIROT 操縦アプリ  (Offline for KIROT)</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; background: #222; color: #fff; padding: 20px; user-select: none; -webkit-user-select: none; }
+        h1 { color: #f0f0f0; margin-bottom: 5px; font-size: 24px; }
+        #status { margin: 10px; font-weight: bold; color: #ff4757; font-size: 16px; }
+        .connect-btn { background: #2ed573; color: white; border: none; padding: 12px 30px; font-size: 18px; font-weight: bold; border-radius: 25px; cursor: pointer; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
+        .connect-btn:active { background: #26af5f; }
+        
+        /* 十字キーの配置設定 */
+        .controller-container { display: grid; grid-template-columns: repeat(3, 100px); grid-template-rows: repeat(3, 100px); gap: 15px; justify-content: center; margin-top: 20px; }
+        .pad-btn { background: #333; color: white; border: 4px solid #555; font-size: 24px; font-weight: bold; border-radius: 15px; cursor: pointer; touch-action: none; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 0 #222; position: relative; }
+        .pad-btn.pressed, .pad-btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #222; background: #ffa502; border-color: #ff7f50; }
+        .empty { visibility: hidden; }
+    </style>
+</head>
+<body>
+
+    <h1>KIROT 操縦アプリ</h1>
+    <p style="margin:0; color:#aaa; font-size:12px;">KIROT Bluetooth RC 専用カスタム版</p>
+    
+    <div id="status">⚪ まだ接続していません</div>
+    <button class="connect-btn" onclick="connectMicrobit()">micro:bit と接続する</button>
+
+    <!-- LOFI Control風の十字キー配置 -->
+    <div class="controller-container">
+        <div class="empty"></div>
+        <button class="pad-btn" id="btn-UP">▲</button>
+        <div class="empty"></div>
+
+        <button class="pad-btn" id="btn-LEFT">◀</button>
+        <div class="pad-btn empty" style="visibility: visible; background:#111; border:none; box-shadow:none;"></div>
+        <button class="pad-btn" id="btn-RIGHT">▶</button>
+
+        <div class="empty"></div>
+        <button class="pad-btn" id="btn-DOWN">▼</button>
+        <div class="empty"></div>
+    </div>
+
+    <script>
+        const UART_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+        // micro:bit では 6e400003 が「パソコン → micro:bit」の書き込み用
+        const UART_WRITE_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+        let writeCharacteristic = null;
+        let queue = Promise.resolve();   // 命令を1つずつ順番に送るための列
+        let active = null;               // いま押しているボタン
+
+        function showStatus(text, color) {
+            const el = document.getElementById("status");
+            el.innerText = text;
+            el.style.color = color;
+        }
+
+        async function connectMicrobit() {
+            try {
+                showStatus("⏳ 接続中...", "#ffa502");
+                const device = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: "BBC micro:bit" }],
+                    optionalServices: [UART_SERVICE_UUID]
+                });
+                device.addEventListener("gattserverdisconnected", onDisconnected);
+                const server = await device.gatt.connect();
+                const service = await server.getPrimaryService(UART_SERVICE_UUID);
+                writeCharacteristic = await service.getCharacteristic(UART_WRITE_UUID);
+                showStatus("🟢 接続完了！操縦できます", "#2ed573");
+            } catch (error) {
+                console.error(error);
+                showStatus("❌ 接続失敗: " + error, "#ff4757");
+            }
+        }
+
+        function onDisconnected() {
+            writeCharacteristic = null;
+            showStatus("🔴 接続が切れました。もう一度接続してね", "#ff4757");
+        }
+
+        // 末尾に改行 \n を付けて送る。前の送信が終わってから次を送る（停止の命令が消えないように）
+        function sendCmd(command) {
+            queue = queue.then(async () => {
+                if (!writeCharacteristic) return;
+                await writeCharacteristic.writeValue(new TextEncoder().encode(command + "\n"));
+            }).catch(error => console.error("送信エラー:", error));
+        }
+
+        const commands = ["UP", "DOWN", "LEFT", "RIGHT"];
+        const button = name => document.getElementById("btn-" + name);
+
+        function press(name) {
+            if (active === name) return;
+            if (active) button(active).classList.remove("pressed");
+            active = name;
+            button(name).classList.add("pressed");
+            sendCmd(name);                       // 大文字 = 動く
+        }
+
+        function release(name) {
+            if (!name || active !== name) return;
+            active = null;
+            button(name).classList.remove("pressed");
+            sendCmd(name.toLowerCase());         // 小文字 = 止まる
+        }
+
+        commands.forEach(name => {
+            const el = button(name);
+            el.addEventListener("pointerdown", e => { e.preventDefault(); press(name); });
+            ["pointerup", "pointerleave", "pointercancel"].forEach(type =>
+                el.addEventListener(type, () => release(name)));
+            el.addEventListener("contextmenu", e => e.preventDefault());
+        });
+
+        // キーボードの矢印キー
+        const keys = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT" };
+        document.addEventListener("keydown", e => {
+            if (!keys[e.key]) return;
+            e.preventDefault();
+            if (!e.repeat) press(keys[e.key]);
+        });
+        document.addEventListener("keyup", e => { if (keys[e.key]) release(keys[e.key]); });
+
+        // 別の画面に切りかえたら止める
+        window.addEventListener("blur", () => release(active));
+        document.addEventListener("visibilitychange", () => { if (document.hidden) release(active); });
+    </script>
+
+
+</body></html>
